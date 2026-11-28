@@ -531,6 +531,10 @@ int main(int argc, char *argv[]) {
     nvprefs_instance.restore_global_profile();
     nvprefs_instance.unload();
   }
+  // GpuVM: where the driver refuses to save settings (NVAPI_ACCESS_DENIED in a GPU-P machine) the restore fails and
+  // the global nvprefs_instance tried again from its destructor, logging after logging was gone: std::terminate on
+  // every stop (0xc0000409). The undo file stays for the next start instead.
+  nvprefs_instance.release_undo_file();
 #endif
 
   return lifetime::desired_exit_code;

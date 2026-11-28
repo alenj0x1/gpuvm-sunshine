@@ -64,6 +64,11 @@ namespace nvprefs {
      */
     bool restore_global_profile();
 
+    /**
+     * @brief Stop owning the undo file without deleting it, so the next start restores from it.
+     */
+    void release_undo_file();
+
   private:
     struct impl;
     std::unique_ptr<impl> pimpl;

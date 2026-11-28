@@ -24,6 +24,7 @@ como el usuario que inició sesión y no guarda nada secreto.
 | `tools/CMakeLists.txt`, `cmake/compile_definitions/windows.cmake` | Compilan el ayudante y la IPC. |
 | `cmake/packaging/windows.cmake` | `GPUVM_SKIP_WIX` (GpuVM no usa el MSI). |
 | `build-gpuvm.*`, `build-target.sh` | Compilación en MSYS2 UCRT64: sin docs, pruebas ni bandeja (ninguna interfaz de un proceso SYSTEM en el escritorio del usuario). |
+| `src/main.cpp`, `src/platform/windows/nvprefs/nvprefs_interface.*` | En una máquina con GPU-P el controlador no deja guardar los ajustes de NVIDIA (`NVAPI_ACCESS_DENIED`); el objeto global de ajustes volvía a intentar la restauración desde su destructor, cuando el registro ya no existía, y Sunshine terminaba con `std::terminate` (0xc0000409) cada vez que se detenía. Ahora suelta el archivo de deshacer después de la restauración al final de `main`. |
 
 El primer commit después de la etiqueta original importa los archivos de Vibeshine sin cambios; los siguientes
 muestran cada cambio.

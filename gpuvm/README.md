@@ -23,6 +23,7 @@ SYSTEM service capture with WGC through a small helper that runs as the signed-i
 | `tools/CMakeLists.txt`, `cmake/compile_definitions/windows.cmake` | Build the helper and the IPC. |
 | `cmake/packaging/windows.cmake` | `GPUVM_SKIP_WIX` (GpuVM doesn't use the MSI). |
 | `build-gpuvm.*`, `build-target.sh` | Build in MSYS2 UCRT64: no docs, tests or tray (no UI of a SYSTEM process on the user's desktop). |
+| `src/main.cpp`, `src/platform/windows/nvprefs/nvprefs_interface.*` | In a GPU-P machine the driver refuses to save NVIDIA settings (`NVAPI_ACCESS_DENIED`); the global settings object then retried the restore from its destructor after logging was gone and Sunshine ended with `std::terminate` (0xc0000409) on every stop. It now lets go of the undo file after the restore at the end of `main`. |
 
 The first commit after the upstream tag imports Vibeshine's files unmodified; the following ones show every change.
 
