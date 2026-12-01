@@ -25,6 +25,7 @@ como el usuario que inició sesión y no guarda nada secreto.
 | `cmake/packaging/windows.cmake` | `GPUVM_SKIP_WIX` (GpuVM no usa el MSI). |
 | `build-gpuvm.*`, `build-target.sh` | Compilación en MSYS2 UCRT64: sin docs, pruebas ni bandeja (ninguna interfaz de un proceso SYSTEM en el escritorio del usuario). |
 | `src/main.cpp`, `src/platform/windows/nvprefs/nvprefs_interface.*` | En una máquina con GPU-P el controlador no deja guardar los ajustes de NVIDIA (`NVAPI_ACCESS_DENIED`); el objeto global de ajustes volvía a intentar la restauración desde su destructor, cuando el registro ya no existía, y Sunshine terminaba con `std::terminate` (0xc0000409) cada vez que se detenía. Ahora suelta el archivo de deshacer después de la restauración al final de `main`. |
+| `src/main.cpp` | La segunda pantalla de una máquina: con `config/sunshine-2.conf` junto a la configuración principal, el Sunshine principal inicia un segundo con ella (su propio puerto, pantalla y registro, sin sonido), lo vuelve a iniciar si termina, y el segundo termina con el principal y no toca los ajustes de NVIDIA. |
 
 El primer commit después de la etiqueta original importa los archivos de Vibeshine sin cambios; los siguientes
 muestran cada cambio.
