@@ -181,6 +181,70 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
  * @param argv The arguments.
  * @return Process or platform callback exit code.
  */
+#ifdef _WIN32
+namespace gpuvm_screens {
+  // GpuVM: a machine with two screens runs a second Sunshine for the second one, with config\sunshine-2.conf next
+  // to the main config (its own ports, display, log; no audio). The main Sunshine starts it and starts it again if
+  // it ends; the second one ends when the main one does, so the service still owns both.
+  constexpr auto PARENT_VAR = L"GPUVM_SUNSHINE_PARENT";
+
+  bool is_second() {
+    return std::filesystem::path(config::sunshine.config_file).filename() == "sunshine-2.conf";
+  }
+
+  void follow_parent() {
+    wchar_t text[32] {};
+    if (!GetEnvironmentVariableW(PARENT_VAR, text, _countof(text))) {
+      return;
+    }
+    auto pid = static_cast<DWORD>(_wtol(text));
+    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!parent) {
+      BOOST_LOG(fatal) << "GpuVM: the main Sunshine is gone"sv;
+      std::exit(1);
+    }
+    std::thread([parent]() {
+      WaitForSingleObject(parent, INFINITE);
+      BOOST_LOG(info) << "GpuVM: the main Sunshine ended; this second screen ends too"sv;
+      logging::log_flush();
+      TerminateProcess(GetCurrentProcess(), 0);
+    }).detach();
+  }
+
+  void start_second() {
+    auto conf = std::filesystem::path(config::sunshine.config_file).parent_path() / "sunshine-2.conf";
+    if (!std::filesystem::exists(conf)) {
+      return;
+    }
+    std::thread([conf]() {
+      wchar_t exe[MAX_PATH] {};
+      GetModuleFileNameW(nullptr, exe, _countof(exe));
+      SetEnvironmentVariableW(PARENT_VAR, std::to_wstring(GetCurrentProcessId()).c_str());
+      while (true) {
+        std::wstring command = L"\"" + std::wstring(exe) + L"\" \"" + conf.wstring() + L"\"";
+        STARTUPINFOW si {sizeof(si)};
+        PROCESS_INFORMATION pi {};
+        if (!CreateProcessW(exe, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &si, &pi)) {
+          BOOST_LOG(error) << "GpuVM: couldn't start the second screen's Sunshine: "sv << GetLastError();
+        } else {
+          BOOST_LOG(info) << "GpuVM: second screen's Sunshine started, pid "sv << pi.dwProcessId;
+          CloseHandle(pi.hThread);
+          WaitForSingleObject(pi.hProcess, INFINITE);
+          DWORD code = 0;
+          GetExitCodeProcess(pi.hProcess, &code);
+          CloseHandle(pi.hProcess);
+          BOOST_LOG(warning) << "GpuVM: the second screen's Sunshine ended ("sv << code << "); starting it again"sv;
+        }
+        std::this_thread::sleep_for(3s);
+        if (!std::filesystem::exists(conf)) {
+          return;
+        }
+      }
+    }).detach();
+  }
+}  // namespace gpuvm_screens
+#endif
+
 int main(int argc, char *argv[]) {
 #ifdef __linux__
   const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
@@ -288,6 +352,12 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
+  if (gpuvm_screens::is_second()) {
+    gpuvm_screens::follow_parent();
+  } else {
+    gpuvm_screens::start_second();
+  }
+
   config::select_all_gamepad_drivers_if_licensed(lvh::get_license_status().license.licensed());
 #endif
 
@@ -300,8 +370,8 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
-  // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
-  if (nvprefs_instance.load()) {
+  // Modify relevant NVIDIA control panel settings if the system has corresponding gpu (GpuVM: the main Sunshine's job)
+  if (!gpuvm_screens::is_second() && nvprefs_instance.load()) {
     // Restore global settings to the undo file left by improper termination of sunshine.exe
     nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
     // Modify application settings for sunshine.exe
@@ -531,6 +601,10 @@ int main(int argc, char *argv[]) {
     nvprefs_instance.restore_global_profile();
     nvprefs_instance.unload();
   }
+  // GpuVM: where the driver refuses to save settings (NVAPI_ACCESS_DENIED in a GPU-P machine) the restore fails and
+  // the global nvprefs_instance tried again from its destructor, logging after logging was gone: std::terminate on
+  // every stop (0xc0000409). The undo file stays for the next start instead.
+  nvprefs_instance.release_undo_file();
 #endif
 
   return lifetime::desired_exit_code;

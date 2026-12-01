@@ -194,6 +194,11 @@ namespace nvprefs {
     return true;
   }
 
+  void nvprefs_interface::release_undo_file() {
+    pimpl->undo_data = std::nullopt;
+    pimpl->undo_file = std::nullopt;
+  }
+
   bool nvprefs_interface::owning_undo_file() {
     return pimpl->undo_file.has_value();
   }
