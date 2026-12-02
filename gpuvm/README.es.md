@@ -46,11 +46,13 @@ muestran cada cambio.
   todavía se está copiando.
 - **Solo cuadros terminados.** En una pantalla con GPU-P Windows puede entregar un cuadro mientras todavía lo dibuja:
   lo que cambió se limpia a negro transparente y se dibuja después, y el stream mostraba franjas, cuñas o la pantalla
-  negra durante un cuadro. Un cuadro de escritorio terminado es opaco, así que cada copia se revisa en la GPU (una
-  cadena de mipmaps, ~2 KB leídos); bloques que quedan transparentes donde el cuadro anterior era opaco indican que no
-  está terminado, y el ayudante vuelve a copiar cada 0,5 ms (el cuadro sigue retenido, así que Windows lo termina en
-  su lugar; casi siempre en menos de 1 ms), 25 ms como máximo. El contenido de verdad transparente (algunos juegos) se
-  toma tras esa única espera y pasa a ser la referencia. `tools\gpuvm-frame-check-off.txt` la desactiva.
+  negra durante un cuadro. Con un video reproduciéndose, un redibujado de todo el escritorio se limpia en cambio a un
+  color opaco (negro, o el fondo gris de una ventana) con el video a medio dibujar. Cada copia se revisa en la GPU (una
+  cadena de mipmaps, ~8 KB leídos): son sospechosos los bloques que quedan transparentes donde el cuadro anterior era
+  opaco, o muchos bloques mucho más oscuros que en el cuadro anterior, y el ayudante vuelve a copiar cada 0,5 ms (el
+  cuadro sigue retenido, así que Windows lo termina en su lugar; casi siempre en menos de 2 ms) hasta que nada quede
+  transparente y dos copias seguidas sean iguales, 25 ms como máximo. El contenido de verdad transparente (algunos
+  juegos) o más oscuro (una escena oscura de un video) cuesta esa única copia más y pasa a ser la referencia. `tools\gpuvm-frame-check-off.txt` la desactiva.
 - **Un log por ejecución.** `%APPDATA%\Sunshine\wgc-helper\helper-<fecha>-<pid>.log`, se guardan los 40 más nuevos
   (Sunshine arranca el ayudante varias veces mientras se abre un visor).
 

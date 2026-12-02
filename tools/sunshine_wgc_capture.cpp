@@ -1202,10 +1202,21 @@ private:
     winrt::com_ptr<ID3D11Texture2D> tex, stage;
     winrt::com_ptr<ID3D11ShaderResourceView> srv;
     UINT w = 0, h = 0, mw = 0, mh = 0;
-    std::vector<uint8_t> alpha, reference;
+    std::vector<uint8_t> texels, previous, reference;  ///< BGRA of each 32x32 block
   } _check;
+  /// What one read of the check found against the reference frame.
+  struct frame_suspects_t {
+    size_t transparent = 0;  ///< blocks transparent where the reference was opaque
+    size_t dark = 0;  ///< blocks much darker than in the reference
+
+    bool any() const {
+      return transparent > 0 || dark >= FRAME_CHECK_DARK_BLOCKS;
+    }
+  };
+  static constexpr size_t FRAME_CHECK_DARK_BLOCKS = 8;
   std::atomic<uint64_t> _check_finished {0};
   std::atomic<uint64_t> _check_taken_as_is {0};
+  std::atomic<uint64_t> _check_dark_kept {0};
   std::atomic<uint64_t> _check_wait_us {0};
   std::atomic<uint64_t> _check_wait_max_us {0};
   std::atomic<uint64_t> _gpuvm_copy_waits {0};
@@ -1658,7 +1669,8 @@ private:
         const auto waited = _check_wait_us.exchange(0, std::memory_order_relaxed);
         BOOST_LOG(info) << "GpuVM unfinished frames: finished=" << finished << " taken_as_is=" << as_is
                         << " avg_wait_us=" << ((finished + as_is) ? waited / (finished + as_is) : 0)
-                        << " max_wait_us=" << _check_wait_max_us.exchange(0, std::memory_order_relaxed);
+                        << " max_wait_us=" << _check_wait_max_us.exchange(0, std::memory_order_relaxed)
+                        << " dark_kept=" << _check_dark_kept.exchange(0, std::memory_order_relaxed);
       }
       return;
     }
@@ -1929,11 +1941,14 @@ private:
    * changed is cleared to transparent black first and drawn after, so the encoder got black bands, wedges with
    * stair-step edges or a whole black screen for one frame (lab 063: the helper's own copies had them, and the
    * buffer kept changing after the copy; they matched the black flashes counted in the stream). A finished desktop
-   * frame is opaque, so blocks that come out transparent where the last frame was opaque mean it isn't finished:
-   * the frame is still held, so Windows finishes it in place; copy again every ~0.5 ms until it is, for at most
-   * 25 ms, then take it as it is, as the new reference (content that really is transparent, like some games, costs
-   * one wait, not one per frame). One extra mip chain on the GPU and ~2 KB read back per frame; the copy wait the
-   * helper already had covers it. Called with the context lock held.
+   * frame is opaque, so blocks that come out transparent where the last frame was opaque mean it isn't finished.
+   * A whole-desktop redraw with a video playing is cleared to an opaque colour instead (lab 089: the desktop black
+   * or a window's grey background, the video a triangle, one frame), so many blocks much darker than in the last
+   * frame are suspect too. Either way the frame is still held, so Windows finishes it in place: copy again every
+   * ~0.5 ms until no block is transparent and two reads in a row are the same, for at most 25 ms, then take it as it
+   * is, as the new reference. Content that really is transparent or gets darker (a video cutting to a dark scene)
+   * costs one more copy, not one per frame. One extra mip chain on the GPU and ~8 KB read back per frame; the copy wait the helper
+   * already had covers it. Called with the context lock held.
    */
   void copy_complete_frame(ID3D11Texture2D *dst, ID3D11Texture2D *src) {
     auto &ctx = _deps->d3d_context;
@@ -1946,37 +1961,66 @@ private:
     if (!check) {
       return;
     }
-    size_t unfinished = read_frame_check();
-    if (unfinished == 0) {
-      _check.reference.swap(_check.alpha);
+    auto found = read_frame_check();
+    if (!found.any()) {
+      _check.reference.swap(_check.texels);
       return;
     }
-    const auto first = unfinished;
+    const auto first = found;
     const auto start = std::chrono::steady_clock::now();
     int copies = 1;
-    while (unfinished && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(25)) {
+    bool drawing = first.transparent > 0;
+    bool settled = false;
+    while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(25)) {
       const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
       while (std::chrono::steady_clock::now() < until) {
         std::this_thread::yield();
       }
+      _check.previous.swap(_check.texels);
       ctx->CopyResource(dst, src);
       queue_frame_check(src);
       wait_for_copy_on_gpu();
-      unfinished = read_frame_check();
+      found = read_frame_check();
       ++copies;
+      const bool changed = frame_check_changed();
+      drawing = drawing || changed;
+      if (!found.transparent && !changed) {
+        settled = true;
+        break;
+      }
     }
     const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
-    (unfinished ? _check_taken_as_is : _check_finished).fetch_add(1, std::memory_order_relaxed);
+    if (settled && !drawing) {
+      // A darker picture that was really drawn: the frame was finished from the start.
+      _check_dark_kept.fetch_add(1, std::memory_order_relaxed);
+      _check.reference.swap(_check.texels);
+      return;
+    }
+    (settled ? _check_finished : _check_taken_as_is).fetch_add(1, std::memory_order_relaxed);
     _check_wait_us.fetch_add(us, std::memory_order_relaxed);
     auto max = _check_wait_max_us.load(std::memory_order_relaxed);
     while (us > max && !_check_wait_max_us.compare_exchange_weak(max, us, std::memory_order_relaxed)) {
     }
     const auto n = _check_finished.load(std::memory_order_relaxed) + _check_taken_as_is.load(std::memory_order_relaxed);
     if (n <= 20 || n % 100 == 0) {
-      BOOST_LOG(info) << "GpuVM: WGC frame handed over unfinished (" << first << " blocks transparent); "
-                      << (unfinished ? "taken as it is" : "finished") << " after " << us << " us, " << copies << " copies";
+      BOOST_LOG(info) << "GpuVM: WGC frame handed over unfinished (" << first.transparent << " blocks transparent, "
+                      << first.dark << " gone dark); " << (settled ? "finished" : "taken as it is") << " after " << us
+                      << " us, " << copies << " copies";
     }
-    _check.reference.swap(_check.alpha);
+    _check.reference.swap(_check.texels);
+  }
+
+  /// Whether any block differs between the last two reads of the same held frame (Windows still drawing it).
+  bool frame_check_changed() const {
+    if (_check.previous.size() != _check.texels.size()) {
+      return true;
+    }
+    for (size_t i = 0; i < _check.texels.size(); ++i) {
+      if (std::abs(int(_check.texels[i]) - int(_check.previous[i])) > 2) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The check's textures for this frame's size and format; false when the check is off or can't run.
@@ -2047,29 +2091,35 @@ private:
     ctx->CopySubresourceRegion(_check.stage.get(), 0, 0, 0, 0, _check.tex.get(), FRAME_CHECK_MIP, nullptr);
   }
 
-  /// Blocks that came out transparent (alpha < 250) where the reference frame was opaque.
-  size_t read_frame_check() {
+  /// Reads the blocks (BGRA) and counts the suspect ones against the reference frame: transparent (alpha < 250)
+  /// where it was opaque, and at least 40 levels darker (a window's background before its content is drawn).
+  frame_suspects_t read_frame_check() {
     auto &ctx = _deps->d3d_context;
     D3D11_MAPPED_SUBRESOURCE m {};
     if (FAILED(ctx->Map(_check.stage.get(), 0, D3D11_MAP_READ, 0, &m))) {
-      return 0;
+      return {};
     }
-    _check.alpha.resize(size_t(_check.mw) * _check.mh);
+    const size_t row_bytes = size_t(_check.mw) * 4;
+    _check.texels.resize(row_bytes * _check.mh);
     for (UINT y = 0; y < _check.mh; ++y) {
-      const auto row = static_cast<const uint8_t *>(m.pData) + size_t(y) * m.RowPitch;
-      for (UINT x = 0; x < _check.mw; ++x) {
-        _check.alpha[size_t(y) * _check.mw + x] = row[size_t(x) * 4 + 3];
-      }
+      memcpy(_check.texels.data() + y * row_bytes, static_cast<const uint8_t *>(m.pData) + size_t(y) * m.RowPitch, row_bytes);
     }
     ctx->Unmap(_check.stage.get(), 0);
-    const bool have_reference = _check.reference.size() == _check.alpha.size();
-    size_t n = 0;
-    for (size_t i = 0; i < _check.alpha.size(); ++i) {
-      if (_check.alpha[i] < 250 && (!have_reference || _check.reference[i] >= 250)) {
-        ++n;
+    const bool have_reference = _check.reference.size() == _check.texels.size();
+    const auto luma = [](const uint8_t *bgra) {
+      return (bgra[0] + 5 * bgra[1] + 2 * bgra[2]) / 8;
+    };
+    frame_suspects_t found;
+    for (size_t i = 0; i < _check.texels.size(); i += 4) {
+      const uint8_t *now = &_check.texels[i];
+      const uint8_t *was = have_reference ? &_check.reference[i] : nullptr;
+      if (now[3] < 250 && (!was || was[3] >= 250)) {
+        ++found.transparent;
+      } else if (was && luma(now) + 40 <= luma(was)) {
+        ++found.dark;
       }
     }
-    return n;
+    return found;
   }
 
   bool try_publish_directly(const winrt::com_ptr<ID3D11Texture2D> &frame_tex, uint64_t frame_qpc) {

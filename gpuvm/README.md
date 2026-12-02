@@ -42,10 +42,13 @@ The first commit after the upstream tag imports Vibeshine's files unmodified; th
   most 50 ms) before the frame is released, so Windows doesn't draw the next frame into a buffer still being copied.
 - **Only finished frames.** On a GPU-P display Windows can hand a frame over while it is still drawing it: what
   changed is cleared to transparent black and drawn after, and the stream showed black bands, wedges or a black screen
-  for one frame. A finished desktop frame is opaque, so each copy is checked on the GPU (a mip chain, ~2 KB read back);
-  blocks that turn transparent where the last frame was opaque mean it isn't finished, and the helper copies again
-  every 0.5 ms (the frame is still held, so Windows finishes it in place; usually within 1 ms), at most 25 ms. Content
-  that really is transparent (some games) is taken after that one wait and becomes the reference.
+  for one frame. With a video playing, a whole-desktop redraw is cleared to an opaque colour instead (black, or a
+  window's grey background) with the video half drawn. Each copy is checked on the GPU (a mip chain, ~8 KB read back):
+  blocks that turn transparent where the last frame was opaque, or many blocks much darker than in the last frame,
+  are suspect, and the helper copies again every 0.5 ms (the frame is still held, so Windows finishes it in place;
+  usually within 2 ms) until nothing is transparent and two copies in a row are the same, at most 25 ms. Content that
+  really is transparent (some games) or darker (a video's dark scene) costs that one more copy and becomes the
+  reference.
   `tools\gpuvm-frame-check-off.txt` turns it off.
 - **One log per run.** `%APPDATA%\Sunshine\wgc-helper\helper-<date>-<pid>.log`, the newest 40 kept (Sunshine starts the
   helper several times while a viewer opens).
